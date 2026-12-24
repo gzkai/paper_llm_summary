@@ -1,205 +1,210 @@
 ---
-name: paper-notes
+name: arxiv_src
 description: >-
-  Use this skill whenever the user wants to read, analyze, or take notes on an academic paper.
-  This includes: providing an arXiv link (e.g., arxiv.org/abs/xxxx), a local PDF file path,
-  or a paper title for lookup. Trigger when user mentions "读论文", "论文笔记", "paper notes",
-  "读一下这篇", "summarize this paper", "read this paper", or provides any academic paper
-  URL or PDF path and wants structured reading notes. Also trigger when the user asks to
-  analyze methodology, experiments, or contributions of a paper. Especially useful for
-  recommendation system and LLM papers, but works for any ML/AI domain.
+  用于精读学术论文并生成结构化中文阅读笔记。当用户提供 arXiv abs/pdf/html 链接、
+  本地论文 PDF 路径、论文标题，或要求“读论文”“论文笔记”“paper notes”“读一下这篇”
+  “summarize this paper”“read this paper”、分析论文方法/实验/贡献时使用。
+  支持推荐系统、大模型及其他 ML/AI 领域。论文正文优先从 LaTeX 源码完整读取，
+  源码失败时降级到 PDF；图片链接独立从同版本 arXiv HTML 获取，HTML 不作为正文来源。
+  生成包含方法公式、关键图片、实验数据和思考的结构化中文 Markdown 笔记，保存并提供下载链接。
 ---
 
-# Paper Reading Notes (论文阅读笔记)
+# arXiv Paper Reading Notes（论文阅读笔记）
 
-Generate structured reading notes from academic papers. Supports arXiv links, local PDFs, and paper title search.
+## 1. 输入与环境
 
-## Input Processing
+判断输入类型，再选择读取流程；不要在正文尚未读完时开始写笔记。
 
-Determine the input type and gather paper content accordingly:
+- **arXiv 链接**：支持 `arxiv.org/abs/`、`arxiv.org/pdf/`、`arxiv.org/html/`；提取论文 ID，去掉查询参数和 `.pdf` 后缀，保留用户指定的 `vN` 版本。兼容现代 ID（如 `2602.23978v2`）和旧式 ID（如 `hep-th/9901001`）。
+- **本地 PDF**：确认文件在当前环境可访问，直接按 PDF 阅读流程处理；云端无法读取用户个人电脑上的路径时，请用户上传，不能把缺失文件当作已读。
+- **论文标题**：搜索 `<title> arxiv`，找到候选后询问“找到了这篇论文：<title>，<url>，是这篇吗？”。确认后再执行 arXiv 流程；不匹配时请用户补充标题或链接。
 
-### Case 1: arXiv Link
-If the user provides an arXiv URL (matching `arxiv.org/abs/` or `arxiv.org/pdf/`):
-1. Extract the paper ID from the URL
-2. Use `WebFetch` on `https://arxiv.org/abs/<id>` to get metadata (title, authors, abstract, venue)
-3. Use `WebFetch` on `https://arxiv.org/html/<id>` to get the full paper text. **Also extract image URLs** from `<img>` tags for use in the note.
-4. If HTML version fails, use `WebFetch` on `https://arxiv.org/pdf/<id>` as fallback
-5. If both fail, ask the user to provide a local PDF file
+只使用当前实际可用的工具，不假定一定存在 `WebFetch`、`Read` 或 `Bash`。有合适的网页正文获取能力时优先使用；没有时用终端 `curl` 下载并通过 Python 等工具解析，不因缺少图形桌面而阻塞。PDF 处理可使用可用的 PDF 技能及其推荐解析方式。
 
-### Case 2: Local PDF
-If the user provides a file path ending in `.pdf`:
-1. Use `Read` tool to read the PDF
-2. For papers exceeding 20 pages, read in chunks: pages 1-20, then 21-40, etc.
-3. Concatenate all chunks before proceeding
+将缓存置于当前工作区 `arxiv_papers/` 下，分别保存 `html/`、`src/`、`pdf/` 内容。将 ID 中的 `/` 替换为 `_` 作为缓存文件名。所有下载设置合理超时、有限重试并检查返回状态及实际文件类型，不能把错误页当论文。不得执行论文源码中的脚本或为阅读而编译不可信 LaTeX。
 
-### Case 3: Paper Title
-If the user provides a paper title (no URL, no file path):
-1. Use `WebSearch` to search for `<title> arxiv`
-2. Find the arXiv link from search results
-3. Confirm with the user: "找到了这篇论文: <title>, <url>，是这篇吗？"
-4. If user confirms, follow Case 1 flow
-5. If user says no, ask for a more specific title or direct arXiv link
+## 2. arXiv 内容与图片分离获取
 
-**IMPORTANT:** Gather ALL paper content before generating any notes. Do not write notes while still reading.
+**正文从 LaTeX 源码读取，图片链接从 HTML 获取。** 两条流程相互独立，可并行下载源码和 HTML；不要先读 HTML 正文，也不要因 HTML 可用而跳过源码。源码下载或解析失败、关键内容缺失且无法恢复时，正文降级到 PDF，不以 HTML 正文替代。HTML 不可用仅影响图片链接，不阻塞源码阅读，也不触发正文降级。保持元数据、正文和图片对应同一论文版本，分别记录正文来源、图片来源和失败原因。
 
-## Output
+### 2.1 获取元数据
 
-### Before Writing
-After reading the paper, briefly inform the user in the terminal:
-> "论文主题: <1-sentence summary>，正在生成阅读笔记..."
+读取 `https://arxiv.org/abs/<id>`，提取标题、作者、摘要、首次提交时间、版本日期、journal reference、会议/期刊和代码链接。机构通常需从论文首页或源码核实，不可根据作者姓名猜测。
 
-### File Path
-- Base directory: `/Users/gzk/codes/paper_llm_summary/`
-- Structure: `/Users/gzk/codes/paper_llm_summary/YYYY/YYMM-<方法名>-<机构>-<领域>.md`
-- `YYYY` = 论文发表的年份（用于子目录）
-- `YYMM` = 论文发表的年月（两位年份+两位月份），从论文中提取（arXiv 首次提交日期、会议/期刊发表日期）
-- `<方法名>` = 论文提出的方法/模型名称，保留原始大小写或用小写，如 `DualGR`, `LLaMA`
-- `<机构>` = 第一作者所属机构的中文简称，如 `快手`, `腾讯`, `字节`, `微软`, `清华`
-- `<领域>` = 论文所属研究方向的中文简称，如 `生成式推荐`, `大模型`, `序列推荐`, `多模态`
-- 示例: `/Users/gzk/codes/paper_llm_summary/2025/2511-DualGR-快手-生成式推荐.md`
-- Use `Bash` to run `mkdir -p /Users/gzk/codes/paper_llm_summary/<YYYY>/` before writing
+abs 页面失败不能阻断源码读取及 HTML 图片获取；缺失的元数据从源码或兜底 PDF 补齐。明确区分 arXiv preprint 与已正式发表论文，不将目标投稿会议写成已发表 venue。
 
-### After Writing
-Display the file path to the user:
-> "笔记已保存到: `/Users/gzk/codes/paper_llm_summary/<YYYY>/<YYMM>-<方法名>-<机构>-<领域>.md`"
+### 2.2 正文：优先读取 LaTeX 源码
 
-If paper content was incomplete (PDF truncation, missing sections), inform the user which parts may be missing.
+先下载 `https://arxiv.org/src/<id>`；若该地址失败，可尝试 `https://arxiv.org/e-print/<id>`。保持相同版本。
 
-## Note Template
+可参考以下下载命令，将占位符替换为已核实的论文 ID 和安全文件名后执行：
 
-Generate the note following this structure exactly — every section is required, but scale the depth of each section to the paper's actual content.
+```bash
+mkdir -p /data/workspace/arxiv_papers/src/<safe_id>
+curl --fail --location --retry 2 --connect-timeout 15 --max-time 180 -A "Mozilla/5.0" "https://arxiv.org/src/<id>" -o /data/workspace/arxiv_papers/src/<safe_id>/source.download
+file /data/workspace/arxiv_papers/src/<safe_id>/source.download
+```
 
-```markdown
+按实际文件类型处理，不假定下载结果必然是 `.tar.gz`：
+
+- tar/tar.gz：解压前检查成员路径和链接，拒绝绝对路径、`..` 路径穿越及指向目标目录外的链接；使用安全解包方式，限制到该论文目录。
+- gzip 单文件：解压后核实是否为可读 LaTeX，再保存为 `.tex`。
+- 纯文本 LaTeX：直接保存为 `.tex`。
+- HTML 错误页、损坏归档、无可读源码或只有 PDF：判定源码不可用，进入 PDF 流程。
+
+用 `rg --files <论文源码目录>` 列文件，只在该论文目录中检索。先查含 `\documentclass` 和 `\begin{document}` 的主文件，不能只按文件大小认定入口。递归读取 `\input{}`、`\include{}`、`\subfile{}` 引用的正文和附录；必要时读取自定义宏及 `.bib`，恢复公式、表格和相关工作信息。缺失的引用或不可恢复的关键内容必须记录，必要时进入 PDF 流程。
+
+完整读取方法、公式、表格、实验及附录后再生成笔记。通过源码的 figure 环境、`\caption`、`\label`、`\includegraphics` 建立图号、图注与图片文件的对应关系，用于核对 HTML 中的图片链接；不要把本地图片路径伪装成 HTML URL。
+
+### 2.3 图片：从 HTML 提取真实链接
+
+获取同版本的 `https://arxiv.org/html/<id>`，仅将 HTML 用于图片链接、图号和图注的提取与匹配，不作为论文正文阅读来源。
+
+- 提取 `<figure>` 中 `<img>` 的实际 `src` 属性及对应图注；用重定向后的实际页面 URL 将相对路径解析为绝对 URL，不猜测 `x1.png` 等文件名。
+- 根据图号、图注、源码中的引用关系匹配架构图、模块图和关键实验图，不按图片出现顺序直接推断图号，也不把公式渲染图片或装饰图当作论文 Figure。
+- 核对 HTML 与源码或 PDF 的版本；若 HTML 重定向到其他版本且无法确认图内容一致，不能无说明地混用图片。
+- HTTP 失败、超时、HTML 版本不存在、返回错误/验证页面，或缺少目标图片时，记录图片链接不可用；继续正文阅读，用源码或 PDF 中的图号、图注及可确认内容作文字描述。
+- 源码已完整时，即使 HTML 图片获取失败也不下载 PDF 替代正文。图片链接成功不代表全文已读完，必须独立完成源码阅读或 PDF 兜底。
+
+### 2.4 正文兜底：源码失败后读取 PDF
+
+下载 `https://arxiv.org/pdf/<id>`，确认返回内容确为 PDF，然后用可用 PDF 解析方式完整阅读。
+
+- 使用 `pdfplumber`、PyMuPDF 等提取文本、表格及页面信息；扫描版需要 OCR。
+- 超过 20 页时按 1–20、21–40 等分批读取，直到最后一页；合并全部批次后再写笔记。
+- 检查双栏顺序、公式乱码、表格错位和遗漏，必要时逐页核对。不能用摘要代替全文。
+- 正文降级到 PDF 后，图片链接仍独立从同版本 HTML 获取；HTML 不可用时以图号、图注及实际可确认的内容作文字说明，不编造 URL。
+- PDF 也无法获取或读取时，明确告知失败原因，请用户上传 PDF；不要生成貌似完整的阅读笔记。
+
+### 2.5 完整性检查
+
+确认已覆盖摘要、引言、方法、训练、全部主要实验、消融、结论和论文中实际存在的附录。对多文件源码和分批 PDF 检查是否全部读取完毕。论文未提供某类内容不算读取失败，笔记对应节写“原文未报告”；因获取或解析受限而缺失的内容写 `[待确认]`，并在笔记开头和交付时说明具体缺失部分。正文完整性与图片链接可用性分别记录，不能将图片缺失误报为全文未读完。
+
+## 3. 输出文件
+
+全文阅读结束后，在终端简短输出“论文主题：<一句话总结>，正在生成阅读笔记...”。不发送主动消息通知。
+
+使用以下文件命名：
+
+`<base_dir>/<YYYY>/<YYMM>-<方法名>-<机构>-<领域>.md`
+
+- `YYYY` 和 `YYMM` 默认取 arXiv 首次提交的年月，不取当前时间或最新修订日期；只有正式出版日期可核实时使用该日期，并在笔记中说明依据。
+- 方法名保留原始大小写；没有方法名时用简短论文标题，不虚构模型名称。
+- 机构取第一作者所属机构的中文简称（如快手、腾讯、字节、微软、清华）；多重隶属且无法确定时如实列出，未知则用“机构待确认”。
+- 领域使用生成式推荐、大模型、序列推荐、多模态等中文简称。
+- 路径中的特殊字符需安全替换。日期未知时标注 `[待确认]` 并使用明确的未知日期占位，不猜年月。
+
+按实际环境选择 `<base_dir>`：
+
+- 在 AnyDev/Linux 云端默认使用 `/data/workspace/paper_llm_summary/`，不能声称已写入用户个人电脑。
+- 用户明确指定其他可写目录时以其要求为准。创建年份子目录后写入文件。
+
+示例：`/data/workspace/paper_llm_summary/2025/2511-DualGR-快手-生成式推荐.md`。
+
+完成后说明“笔记已保存到：`<实际路径>`”，并通过 `display_download_links` 提供工作区内文件的下载链接。若用户要求 macOS 路径但当前仅能写云端，说明云端实际保存位置；不要仅给无法下载的路径。原有 `arxiv_papers/summaries/<id>_summary.md` 只在用户明确要求兼容旧路径时使用，不必重复生成两份。
+
+## 4. 阅读笔记模板
+
+每个标题都必须保留，深度按论文实际内容调整。所有解释使用自己的话，不粘贴原文；无证据的内容标为 `[待确认]`，原文未报告的项目直接说明。来源与完整性放在基本信息后，便于核查。
+
+````markdown
 # <Paper Title>
 
 > **Authors**: <author list>
-> **Affiliation**: <institutions> （注明所属公司/高校，如 Kuaishou / Tencent / ByteDance / Microsoft 等）
-> **Venue**: <conference/journal, year> (or "arXiv preprint" if not published)
-> **Links**: [arXiv](<url>) | [Code](<url, if available>)
+> **Affiliation**: <institutions，注明所属公司/高校>
+> **Venue**: <conference/journal, year；未正式发表则为 arXiv preprint>
+> **Links**: [arXiv](<url>) | [Code](<实际存在的代码链接；无则省略 Code 项>)
+> **发表日期依据**: <首次提交或正式出版日期>
+> **正文来源**: <主源码及引用文件路径 / 兜底 PDF 路径，注明版本及降级原因>
+> **图片来源**: <同版本 HTML URL；不可用时说明并采用文字描述>
+> **完整性**: <正文完整读取情况；如有缺失，明确章节及原因；另注明图片链接可用性>
 
 ---
 
 ## 1. Quick Overview (快速概述)
 
-用 3-5 句通俗的话概括这篇论文：
-- **Problem (问题)**: 这篇工作要解决什么问题？为什么这个问题重要？
-- **Method (方法)**: 核心思路/方法是什么？（一句话概括）
-- **Results (效果)**: 在什么数据集/任务上，相比 baseline 提升了多少？
+用 3–5 句通俗的话说明以下内容：
+- **Problem (问题)**: 要解决什么问题？为什么重要？
+- **Method (方法)**: 一句话概括核心思路，并简述与最相关工作的区别。
+- **Results (效果)**: 哪些数据集/任务上，相比什么 baseline 提升多少？
 
 ## 2. Detailed Methodology (详细方法解读)
 
 ### 2.1 Overall Architecture (整体架构)
-<!-- 描述模型/方法的整体流程：输入 → 主要模块 → 输出 -->
-<!-- 在此处插入论文的模型 overview 图（通常是 Figure 1） -->
-- 输入是什么（数据形式、维度）
-- 经过哪些主要模块
-- 最终输出是什么
+
+说明输入 → 主要模块 → 输出，列出原文提供的数据形式和维度。
+在此插入经核实的模型 overview 图及简短图注；图号以实际内容为准，不默认 Figure 1 就是架构图。
 
 ### 2.2 Core Modules (核心模块详解)
 
-<!-- 对每个关键模块，按以下格式说明 -->
+对每个核心模块重复以下格式：
 
-**模块名称**
+**<模块名称>**
 
-- **功能**: 这个模块做什么
-- **输入**: 数据的形式和维度
-- **输出**: 输出的形式和维度
+- **功能**: 模块的作用。
+- **输入**: 数据形式和维度；原文未给时说明，不猜测。
+- **输出**: 输出形式和维度。
 - **关键公式**:
 
-$$公式$$
+```math
+<关键公式>
+```
 
-- $符号_1$: 含义
-- $符号_2$: 含义
-- **直觉理解**: 用白话解释这个公式在做什么
+- $<符号>$: 对应含义，逐一解释所有符号。
+- **直觉理解**: 用白话说明公式在做什么。
 
-<!-- 重复以上模块格式，直到所有核心模块都说明完毕 -->
+如有与该模块对应的关键结构图，插入经核实的图片与图注。
 
 ### 2.3 Training Strategy (训练策略)
+
 - **Loss Function**:
 
-$$\mathcal{L} = ...$$
+```math
+\mathcal{L} = <原文目标函数>
+```
 
-- 各项含义解释
-- **直觉理解**: 这个 loss 为什么这样设计？优化目标是什么？
-- 训练技巧（如有）: learning rate schedule, data augmentation, pre-training 策略等
+- 逐一解释各项含义、权重、符号及优化对象。
+- **直觉理解**: 为什么这样设计 loss？优化目标是什么？
+- **训练技巧**: 按原文介绍 learning rate schedule、data augmentation、pre-training 等；无则说明。
 
 ## 3. Experiment Analysis (实验结果解读)
 
 ### 3.1 Experimental Setup (实验设置)
-- **数据集**: 列出使用的数据集及其规模
-- **评价指标**: 列出使用的 metrics
-- **主要 Baselines**: 列出对比方法
+
+- **数据集**: 数据集名称、规模、切分和预处理方式。
+- **评价指标**: metrics 及其方向、定义或统计口径。
+- **主要 Baselines**: 对比方法及公平性条件。
 
 ### 3.2 Main Results (主实验结果)
-逐表/逐图解读关键实验结果：
-- 本方法在哪些指标上取得最优？
-- 相比最强 baseline 提升幅度如何？
-- 在不同数据集上表现是否一致？
+
+用表格呈现关键数值，逐表/逐图解读：哪些指标最优、相对最强 baseline 的提升、不同数据集是否一致。
+引用原文表号/图号，写明数值与 baseline；必要时插入关键可视化或 case study 图。
 
 ### 3.3 Ablation Study (消融实验)
-解读消融实验结果：
-- 去掉/替换每个模块后性能变化如何？
-- 哪个设计选择贡献最大？
-- 有什么反直觉的发现？
+
+说明去掉/替换每个模块后的性能变化，哪个选择贡献最大，有无反直觉发现。
+原文没有消融时写“原文未报告”，不可把不同 baseline 的比较冒充消融。
 
 ## 4. Summary & Reflections (总结与思考)
 
 ### 4.1 Strengths (值得借鉴的地方)
-<!-- 列出本文的亮点、创新点、好的设计思路 -->
+
+说明亮点、创新和可迁移的设计思路，联系前述方法及实验证据。
 
 ### 4.2 Limitations & Improvements (不足与改进方向)
-<!-- 指出局限性，并给出具体的改进思路 -->
-```
 
-## Behavior Rules
+区分“作者指出的局限”与“阅读者推断”，提出具体且可验证的改进方向，不把推测写成原文结论。
+````
 
-### Language Style
-- **中英混合**: 中文叙述为主，专业术语保留英文
-- 英文术语首次出现时附中文注释，如: "multi-head attention（多头注意力）"
-- 后续出现可直接用英文术语
-- 公式中的符号用英文，解释用中文
+## 5. 写作与质量规则
 
-### Depth Strategy
-- **快速概述**: 通俗易懂，假设读者有基本 ML 背景但不熟悉该特定领域
-- **详细方法**: 专业深入，公式逐项拆解，每个符号都要解释
-- **实验结果**: 数据驱动，引用表中具体数字，如 "在 MovieLens-1M 上 NDCG@10 提升了 3.2%"
-
-### Formula Handling
-- 所有关键公式用 LaTeX 格式（`$$...$$`）
-- 列出每个符号的含义
-- 附"直觉理解"用白话解释公式在做什么
-- 示例:
-
-$$\mathcal{L}_{BPR} = -\sum_{(u,i,j) \in D} \ln \sigma(\hat{r}_{ui} - \hat{r}_{uj}) + \lambda \|\Theta\|^2$$
-
-- $u, i, j$: 分别表示 user, positive item, negative item
-- $\hat{r}_{ui}$: 模型预测的 user $u$ 对 item $i$ 的评分
-- $\sigma$: sigmoid 函数
-- $\lambda \|\Theta\|^2$: L2 正则化项，防止过拟合
-- **直觉理解**: BPR loss 通过 pairwise comparison，鼓励模型对用户交互过的 item 给出比未交互 item 更高的分数
-
-### Domain Adaptation
-- **推荐系统论文**: 重点关注 user/item representation、交互建模方式、loss 设计、negative sampling 策略；实验部分重点解读对比表格和消融实验
-- **大模型论文**: 重点关注 architecture 设计、scaling 特性、training recipe、data mixture；实验部分重点解读 benchmark 评测和 emergent ability
-- **其他领域**: 使用通用模板，不做领域特定强调
-
-### Content Rules
-1. 忠实原文内容，不臆造或过度解读
-2. 不确定的内容标注 `[待确认]`
-3. 如论文有明显的 related work 创新对比，在"快速概述"中简要提及
-4. 不要复制粘贴论文原文，用自己的话重新组织
-
-### Figure References (论文图片引用)
-在笔记中适当引用论文原文的图片，帮助读者理解：
-- **整体架构图**: 在 "2.1 Overall Architecture" 中引用模型 overview 图（通常是 Figure 1）
-- **模块细节图**: 在 "2.2 Core Modules" 中如有对应的模块结构图，一并引用
-- **实验结果图**: 在 "3. Experiment Analysis" 中引用关键的 case study 图、可视化图、参数敏感性分析图等
-
-引用方式：使用 arXiv HTML 版的图片 URL，格式为：
-```
-![<Figure caption 简要描述>](https://arxiv.org/html/<paper-id>/<image-filename>)
-```
-- 从 arXiv HTML 页面（`arxiv.org/html/<id>`）中获取图片的实际文件名（通常为 `x1.png`, `x2.png` 等，或 `extracted/figures/fig1.png` 等路径）
-- 使用 `WebFetch` 抓取 HTML 页面时，注意提取 `<img>` 标签中的 `src` 属性以获取图片路径
-- 如果 HTML 版不可用导致无法获取图片 URL，则用文字描述代替：`> 📊 **Figure X**: <对图片内容的文字描述>`
-- 不要引用所有图片，只引用对理解方法和结果最有帮助的关键图
+- **语言**：以中文为主，专业术语保留英文；首次出现附中文释义，例如 multi-head attention（多头注意力）。
+- **深度**：概述面向有基本 ML 背景的读者；方法逐项拆解关键公式和符号；实验引用具体数值及表号，不仅写“显著提升”。
+- **公式**：保留既有 GitHub 兼容约定：行内用 `$...$`，块级用带 `math` 语言标记的围栏代码块，不使用 `$$...$$`。每个关键公式解释所有符号，并附“直觉理解”。
+- **数值**：区分绝对提升、百分点与相对百分比；相对提升注明 `(本方法 - baseline) / baseline × 100%`，越低越好的指标说明计算方向。读者自行计算的数字需标明，不把不同设定下的指标直接比较。
+- **推荐系统**：重点解释 user/item representation、交互建模、loss 和 negative sampling；重点分析主结果表、消融、线上与离线条件。
+- **大模型**：重点解释 architecture、scaling、training recipe、data mixture，及 benchmark 与 emergent ability 的证据和限制。
+- **其他领域**：使用通用模板，不强加领域特定内容。
+- **图片**：仅引用对理解方法与结果最有帮助的图片，使用已提取并解析的真实 URL，格式为 `![Figure X：简要描述](<真实绝对图片URL>)`。无法获取时用 `> **Figure X**: <基于原文的文字描述>`，不虚构图片内容或链接。
+- **忠实性**：不臆造作者机构、venue、代码地址、数据规模、维度、实验数字或缺失公式；标明未知、原文未报告及阅读者推断。
+- **交付**：只保存笔记并提供下载链接，不调用主动通知。若内容不完整，在文件和交付文字中同步告知缺失章节及影响。
